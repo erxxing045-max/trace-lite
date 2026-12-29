@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>GREENPEACE FAMILY — TRACE Lite</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      margin: 0;
+      padding: 24px;
+    }
+    h1 { color: #38bdf8; margin: 0; }
+    .leader { color: #94a3b8; margin: 6px 0 18px; font-size: 15px; }
+    .card {
+      background: #1e293b;
+      padding: 16px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .stat-box {
+      background: #0f172a;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+    }
+    .stat-label { color: #94a3b8; font-size: 12px; }
+    .stat-value { font-size: 20px; font-weight: bold; margin-top: 4px; color: #f8fafc; }
+    .btn {
+      background: #22c55e;
+      color: #052e16;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-weight: bold;
+      cursor: pointer;
+      margin-left: 10px;
+    }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      font-size: 13px;
+    }
+    th, td {
+      border: 1px solid #334155;
+      padding: 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #0f172a; color: #38bdf8; }
+    .badge-high { color: #fca5a5; background: #7f1d1d; padding: 2px 8px; border-radius: 999px; font-weight: bold; }
+    .badge-mid { color: #fde68a; background: #78350f; padding: 2px 8px; border-radius: 999px; font-weight: bold; }
+    .badge-low { color: #86efac; background: #14532d; padding: 2px 8px; border-radius: 999px; font-weight: bold; }
+    .error { color: #f87171; margin-top: 8px; }
+  </style>
+</head>
+<body>
+
+  <h1>GREENPEACE FAMILY · TRACE Lite</h1>
+  <div class="leader">Команда: <b>GREENPEACE FAMILY</b> · Лидер: <b>Тлеукеев Ерасыл Ерланулы</b></div>
+
+  <div class="card">
+    <input type="file" id="csvFile" accept=".csv">
+    <button class="btn" id="downloadBtn" disabled>Скачать results.csv</button>
+    <div id="errorMsg" class="error"></div>
+
+    <div class="stats" id="stats" style="display:none;">
+      <div class="stat-box">
+        <div class="stat-label">Масштаб транзакций</div>
+        <div class="stat-value" id="txCount">0</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Уникальных счетов</div>
+        <div class="stat-value" id="accCount">0</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Городов в выборке</div>
+        <div class="stat-value" id="cityCount">0</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Общий объём</div>
+        <div class="stat-value" id="totalAmount">0 ₸</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Высокий риск (≥ 70)</div>
+        <div class="stat-value" id="highCount" style="color:#f87171;">0</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="tableCard" style="display:none;">
+    <h3>Топ-30 операций по риску</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Отправитель → Получатель</th>
+          <th>Сумма</th>
+          <th>Риск</th>
+          <th>Причины</th>
+        </tr>
+      </thead>
+      <tbody id="tableBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const requiredCols = [
+      'transaction_id', 'timestamp', 'sender_account',
+      'receiver_account', 'amount', 'channel',
+      'city', 'sender_account_age_days'
+    ];
+
+    let scoredRows = [];
+
+    document.getElementById('csvFile').addEventListener('change', function(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(event) {
+        analyzeCSV(event.target.result);
+      };
+      reader.readAsText(file, 'UTF-8');
+    });
+
+    document.getElementById('downloadBtn').addEventListener('click', function() {
+      if (!scoredRows.length) return;
+      const lines = ['TRANSACTION_ID,RISK_SCORE'];
+      scoredRows.forEach(r => lines.push(`${r.transaction_id},${r.risk_score}`));
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'results.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    function analyzeCSV(text) {
+      const errorMsg = document.getElementById('errorMsg');
+      errorMsg.textContent = '';
+
+      const lines = text.trim().split(/\r?\n/);
+      if (lines.length < 2) {
+        errorMsg.textContent = 'Файл пустой.';
+        return;
+      }
+
+      const headers = lines[0].split(',').map(h => h.trim());
+      const missing = requiredCols.filter(c => !headers.includes(c));
+      if (missing.length > 0) {
+        errorMsg.textContent = 'Не хватает колонок: ' + missing.join(', ');
+        return;
+      }
+
+      const rows = [];
+      const accounts = new Set();
+      const cities = new Set();
+      const senderAmounts = {};
+      const senderCitiesByTime = {};
+      let totalAmount = 0;
+
+      for (let i = 1; i < lines.length; i++) {
+        if (!lines[i].trim()) continue;
+        const vals = lines[i].split(',').map(v => v.trim());
+        const r = {};
+        headers.forEach((h, idx) => r[h] = vals[idx] || '');
+        r.amountNum = parseFloat(r.amount) || 0;
+        r.ageNum = parseFloat(r.sender_account_age_days) || 0;
+        r.timeMs = Date.parse(r.timestamp.replace(' ', 'T')) || 0;
+
+        rows.push(r);
+        accounts.add(r.sender_account);
+        accounts.add(r.receiver_account);
+        if (r.city) cities.add(r.city);
+        totalAmount += r.amountNum;
+
+        if (!senderAmounts[r.sender_account]) senderAmounts[r.sender_account] = [];
+        senderAmounts[r.sender_account].push(r.amountNum);
+
+        if (!senderCitiesByTime[r.sender_account]) senderCitiesByTime[r.sender_account] = [];
+        senderCitiesByTime[r.sender_account].push({ timeMs: r.timeMs, city: r.city });
+      }
+
+      scoredRows = rows.map(r => {
+        let score = 5;
+        const reasons = [];
+
+        // 1. Ночной перевод
+        const hour = new Date(r.timeMs).getHours();
+        if (!Number.isNaN(hour) && (hour >= 0 && hour <= 5)) {
+          score += 18;
+          reasons.push(`ночной перевод (${String(hour).padStart(2, '0')}:xx)`);
+        }
+
+        // 2. Сумма сильно выше средней по счёту
+        const arr = senderAmounts[r.sender_account] || [r.amountNum];
+        const avg = arr.reduce((a, b) => a + b, 0) / arr.length;
+        if (avg > 0 && r.amountNum >= avg * 4) {
+          score += 25;
+          reasons.push(`сумма в ${(r.amountNum / avg).toFixed(1)}x выше обычной`);
+        }
+
+        // 3. Молодой счёт с крупным переводом
+        if (r.ageNum <= 14 && r.amountNum >= 40000) {
+          score += 22;
+          reasons.push(`новый счёт (${r.ageNum} дн.)`);
+        }
+
+        // 4. СВОЙ ПРИЗНАК: разные города за 3 часа (гео-скачок)
+        const history = senderCitiesByTime[r.sender_account] || [];
+        const nearCities = new Set(
+          history
+            .filter(h => r.timeMs && h.timeMs && Math.abs(h.timeMs - r.timeMs) <= 3 * 3600 * 1000 && h.city)
+            .map(h => h.city)
+        );
+        if (nearCities.size >= 2) {
+          score += 32;
+          reasons.push(`свой признак: разные города за 3ч (${[...nearCities].join(', ')})`);
+        }
+
+        score = Math.max(0, Math.min(100, Math.round(score)));
+        return { ...r, risk_score: score, reasons };
+      });
+
+      const highCount = scoredRows.filter(r => r.risk_score >= 70).length;
+
+      document.getElementById('stats').style.display = 'grid';
+      document.getElementById('txCount').textContent = rows.length.toLocaleString('ru-RU');
+      document.getElementById('accCount').textContent = accounts.size.toLocaleString('ru-RU');
+      document.getElementById('cityCount').textContent = cities.size.toLocaleString('ru-RU');
+      document.getElementById('totalAmount').textContent = Math.round(totalAmount).toLocaleString('ru-RU') + ' ₸';
+      document.getElementById('highCount').textContent = highCount.toLocaleString('ru-RU');
+      document.getElementById('downloadBtn').disabled = false;
+
+      const sorted = [...scoredRows].sort((a, b) => b.risk_score - a.risk_score).slice(0, 30);
+      const tbody = document.getElementById('tableBody');
+      tbody.innerHTML = sorted.map(r => {
+        const badge = r.risk_score >= 70
+          ? `<span class="badge-high">${r.risk_score}</span>`
+          : r.risk_score >= 40
+            ? `<span class="badge-mid">${r.risk_score}</span>`
+            : `<span class="badge-low">${r.risk_score}</span>`;
+        return `
+          <tr>
+            <td>${r.transaction_id}</td>
+            <td>${r.sender_account} → ${r.receiver_account}<br><small>${r.city} · ${r.timestamp}</small></td>
+            <td>${r.amountNum.toLocaleString('ru-RU')} ₸</td>
+            <td>${badge}</td>
+            <td>${r.reasons.length ? r.reasons.join('; ') : 'в пределах нормы'}</td>
+          </tr>
+        `;
+      }).join('');
+      document.getElementById('tableCard').style.display = 'block';
+    }
+  </script>
+</body>
+</html>
